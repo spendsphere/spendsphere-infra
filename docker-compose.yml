@@ -1,4 +1,3 @@
-version: "3.9"
 
 services:
 
@@ -10,8 +9,8 @@ services:
     container_name: spendsphere-postgres
     environment:
       POSTGRES_DB: spendsphere
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_USER: root
+      POSTGRES_PASSWORD: 12345
     ports:
       - "5432:5432"
     volumes:
@@ -19,7 +18,7 @@ services:
     networks:
       - spendsphere-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U root -d spendsphere"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -32,8 +31,8 @@ services:
     image: rabbitmq:3-management-alpine
     container_name: spendsphere-rabbitmq
     environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_DEFAULT_USER: rmuser
+      RABBITMQ_DEFAULT_PASS: rmpassword
     ports:
       - "5672:5672"
       - "15672:15672"
@@ -42,8 +41,11 @@ services:
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
       interval: 10s
-      timeout: 5s
+      timeout: 60s
       retries: 5
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./init-rabbitmq.sh:/docker-entrypoint-init.d/init-rabbitmq.sh:ro
 
 
   # =========================
@@ -51,20 +53,20 @@ services:
   # =========================
   spendsphere-backend:
     build:
-      context: ./spendsphere-backend
+      context: ./spendsphere-back
       dockerfile: Dockerfile
     container_name: spendsphere-backend
     environment:
       SPRING_PROFILES_ACTIVE: docker
 
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/spendsphere
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: password
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: 12345
 
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
-      SPRING_RABBITMQ_USERNAME: guest
-      SPRING_RABBITMQ_PASSWORD: guest
+      SPRING_RABBITMQ_USERNAME: rmuser
+      SPRING_RABBITMQ_PASSWORD: rmpassword
 
       SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_ID: _client_id
       SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_SECRET: _client_secret
@@ -101,7 +103,7 @@ services:
     environment:
       NODE_ENV: production
     ports:
-      - "5173:5173"
+      - "3000:3000"
     depends_on:
       - spendsphere-backend
     networks:
@@ -109,21 +111,51 @@ services:
     restart: unless-stopped
 
 
+# =========================
+  # OCR WORKER
   # =========================
-  # ML SERVICE
-  # =========================
-  spendsphere-ml:
+  ml-ocr-worker:
     build:
       context: ./spendsphere-ml
-      dockerfile: Dockerfile
-    container_name: spendsphere-ml
+    container_name: spendsphere-ocr-worker
     environment:
-      OLLAMA_API_URL: http://host.docker.internal:11434
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: rmuser
+      RABBITMQ_PASS: rmpassword
+      OCR_MODEL: deepseek-ocr:latest
       LOG_LEVEL: INFO
-    command: ["python", "src/main.py", "--demo"]
+    volumes:
+      - ./spendsphere-ml:/app
+    command: ["python", "-m", src.workers.ocr_worker]
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
     networks:
       - spendsphere-network
+
+  # =========================
+  # ADVICE WORKER
+  # =========================
+  ml-advice-worker:
+    build:
+      context: ./spendsphere-ml
+    container_name: spendsphere-advice-worker
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: rmuser
+      RABBITMQ_PASS: rmpassword
+      ADVICE_MODEL: qwen3:0.6b
+      LOG_LEVEL: INFO
+    volumes:
+      - ./spendsphere-ml:/app
+    command: ["python", "-m", src.workers.advice_worker]
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     restart: unless-stopped
+    networks:
+      - spendsphere-network
 
 
 # =========================
@@ -131,7 +163,9 @@ services:
 # =========================
 volumes:
   postgres_data:
+  rabbitmq_data:
 
 networks:
   spendsphere-network:
     driver: bridge
+    
