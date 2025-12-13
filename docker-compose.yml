@@ -42,8 +42,11 @@ services:
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
       interval: 10s
-      timeout: 5s
+      timeout: 60s
       retries: 5
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./init-rabbitmq.sh:/docker-entrypoint-init.d/init-rabbitmq.sh:ro
 
 
   # =========================
@@ -109,21 +112,51 @@ services:
     restart: unless-stopped
 
 
+# =========================
+  # OCR WORKER
   # =========================
-  # ML SERVICE
-  # =========================
-  spendsphere-ml:
+  ml-ocr-worker:
     build:
       context: ./spendsphere-ml
-      dockerfile: Dockerfile
-    container_name: spendsphere-ml
+    container_name: spendsphere-ocr-worker
     environment:
-      OLLAMA_API_URL: http://host.docker.internal:11434
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: guest
+      RABBITMQ_PASS: guest
+      OCR_MODEL: deepseek-ocr:latest
       LOG_LEVEL: INFO
-    command: ["python", "src/main.py", "--demo"]
+    volumes:
+      - ./spendsphere-ml:/app
+    command: ["python", "-m", src.workers.ocr_worker]
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
     networks:
       - spendsphere-network
+
+  # =========================
+  # ADVICE WORKER
+  # =========================
+  ml-advice-worker:
+    build:
+      context: ./spendsphere-ml
+    container_name: spendsphere-advice-worker
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: guest
+      RABBITMQ_PASS: guest
+      ADVICE_MODEL: qwen3:0.6b
+      LOG_LEVEL: INFO
+    volumes:
+      - ./spendsphere-ml:/app
+    command: ["python", "-m", src.workers.advice_worker]
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     restart: unless-stopped
+    networks:
+      - spendsphere-network
 
 
 # =========================
@@ -131,6 +164,7 @@ services:
 # =========================
 volumes:
   postgres_data:
+  rabbitmq_data:
 
 networks:
   spendsphere-network:
