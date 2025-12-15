@@ -1,4 +1,3 @@
-
 services:
 
   # =========================
@@ -15,6 +14,7 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     networks:
       - spendsphere-network
     healthcheck:
@@ -22,7 +22,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-
 
   # =========================
   # RABBITMQ
@@ -122,15 +121,14 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USER: rmuser
       RABBITMQ_PASS: rmpassword
-      OCR_MODEL: deepseek-ocr:latest
-      LOG_LEVEL: INFO
-    volumes:
-      - ./spendsphere-ml:/app
-    command: ["python", "-m", src.workers.ocr_worker]
+      OLLAMA_BASE_URL: http://ollama:11434
+      OCR_MODEL: qwen3-vl:8b
+    command: ["python", "-m", "src.workers.ocr_worker"]
     depends_on:
       rabbitmq:
         condition: service_healthy
-    restart: unless-stopped
+      ollama:
+        condition: service_started
     networks:
       - spendsphere-network
 
@@ -145,18 +143,64 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USER: rmuser
       RABBITMQ_PASS: rmpassword
-      ADVICE_MODEL: qwen3:0.6b
-      LOG_LEVEL: INFO
-    volumes:
-      - ./spendsphere-ml:/app
-    command: ["python", "-m", src.workers.advice_worker]
+      OLLAMA_BASE_URL: http://ollama:11434
+      ADVICE_MODEL: qwen3:14b
+    command: ["python", "-m", "src.workers.advice_worker"]
     depends_on:
       rabbitmq:
         condition: service_healthy
-    restart: unless-stopped
+      ollama:
+        condition: service_started
     networks:
       - spendsphere-network
 
+  # =========================
+  # OLLAMA API
+  # =========================
+  ollama:
+    image: ollama/ollama:latest
+    container_name: spendsphere-ollama
+    environment:
+      OLLAMA_MODELS: /root/.ollama/models
+      OLLAMA_HOST: 0.0.0.0
+      OLLAMA_CONTEXT_LENGTH: 16384
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama/models
+
+    # 1. Явно переопределяем ENTRYPOINT на оболочку
+    entrypoint: /bin/sh
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    # 2. Передаем команду и скрипт в качестве аргументов оболочки
+    command:
+      - -c
+      - |
+        # Запускаем сервер в фоне
+        ollama serve &
+
+        # Ждем пока сервер запустится (15 секунд, можно заменить на более надежную проверку)
+        echo 'Waiting for Ollama server to start...'
+        sleep 15
+
+        # Тянем модели
+        echo 'Checking and pulling models...'
+        ollama pull qwen3-vl:8b
+        ollama pull qwen3:14b
+
+        echo 'All models are ready!'
+
+        # Держим контейнер активным
+        wait
+    networks:
+      - spendsphere-network
 
 # =========================
 # VOLUMES & NETWORK
@@ -164,8 +208,8 @@ services:
 volumes:
   postgres_data:
   rabbitmq_data:
+  ollama_models:
 
 networks:
   spendsphere-network:
     driver: bridge
-    
